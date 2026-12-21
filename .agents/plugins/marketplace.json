@@ -1,0 +1,20 @@
+{
+  "name": "local-todos",
+  "interface": {
+    "displayName": "Local Todos"
+  },
+  "plugins": [
+    {
+      "name": "codex-todo",
+      "source": {
+        "source": "local",
+        "path": "./plugins/codex-todo"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

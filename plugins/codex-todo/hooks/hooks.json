@@ -1,0 +1,38 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -B -X utf8 \"${PLUGIN_ROOT}/lifecycle.py\"",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "^(resume|compact)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -B -X utf8 \"${PLUGIN_ROOT}/lifecycle.py\"",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -B -X utf8 \"${PLUGIN_ROOT}/lifecycle.py\"",
+            "timeout": 3
+          }
+        ]
+      }
+    ]
+  }
+}

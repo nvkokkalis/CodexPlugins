@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "todo": {
+      "command": "python",
+      "cwd": ".",
+      "args": ["-B", "-u", "-X", "utf8", "server.py"]
+    }
+  }
+}
