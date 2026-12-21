@@ -20,6 +20,16 @@ import server
 START = {"op": "start", "goal": "Check imports", "tasks": ["Read fișier", "Fix", "Test"]}
 
 
+def footer_text(reply):
+    """Read the displayed text without relying on inline styles or node positions."""
+    def flatten(node):
+        if isinstance(node, str):
+            return node
+        return "".join(flatten(child) for child in (node or {}).get("children", []))
+
+    return flatten(json.loads(reply["contents"][0]["text"]))
+
+
 class IntegrationTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -59,9 +69,11 @@ class IntegrationTests(unittest.TestCase):
             "_meta": {"threadId": thread, "x-codex-turn-metadata": {"turn_id": turn}},
         })
 
-    def footer(self, thread):
+    def footer(self, thread, items=("task-progress",)):
+        state = {"thread": {"id": thread, "model": {"display_name": "TestModel"}},
+                 "config": {"statusline_items": list(items)}}
         return ("resources/read", {
-            "uri": server.URI, "_meta": {server.STATUS_KEY: {"thread": {"id": thread}}},
+            "uri": server.URI, "_meta": {server.STATUS_KEY: state},
         })
 
     def event(self, name, **details):
@@ -69,6 +81,11 @@ class IntegrationTests(unittest.TestCase):
 
     def hook(self, name, **details):
         return lifecycle.handle(self.event(name, **details))
+
+    def test_server_reports_the_installed_plugin_version(self):
+        manifest = json.loads((PLUGIN / ".codex-plugin" / "plugin.json").read_text(encoding="utf-8"))
+        info = server.respond("initialize", {})["serverInfo"]
+        self.assertEqual(info["version"], manifest["version"])
 
     def test_idle_prompt_and_recovery_after_restart(self):
         ctx = self.hook("UserPromptSubmit", prompt="Hello")["hookSpecificOutput"]
@@ -89,21 +106,50 @@ class IntegrationTests(unittest.TestCase):
         self.assertNotIn("Check imports", str(self.hook("UserPromptSubmit", session_id="B")))
 
     def test_switching_threads_does_not_redirect_background_updates(self):
-        _, _, before, _, after, other, _, hidden, _, completed = self.session(
+        _, _, before, _, after, other, _, completed = self.session(
             self.write(START),
-            self.write(dict(START, goal="Different goal"), thread="B"),
+            self.write(dict(START, tasks=["Inspect hardware"]), thread="B"),
             self.footer("B"), self.write({"op": "done", "id": 1}), self.footer("A"),
-            self.footer("B"), self.write({"op": "hide"}), self.footer("A"),
-            self.write({"op": "show"}, {"op": "done", "id": 2}, {"op": "skip", "id": 3}),
+            self.footer("B"),
+            self.write({"op": "done", "id": 2}, {"op": "skip", "id": 3}),
             self.footer("A"),
         )
-        self.assertIn("Different goal", before["contents"][0]["text"])
+        self.assertIn("Inspect hardware", footer_text(before))
         self.assertEqual(before, other)
-        self.assertIn("1/3", after["contents"][0]["text"])
-        self.assertIn("▶ #2", after["contents"][0]["text"])
-        self.assertEqual(hidden, completed)
+        self.assertIn("1/3", footer_text(after))
+        self.assertIn("▶ #2 Fix", footer_text(after))
         self.assertIsNone(json.loads(completed["contents"][0]["text"]))
         self.assertEqual(self.hook("Stop"), {})
+
+    def test_native_visibility_preserves_tracking_and_review(self):
+        self.session(self.write(START))
+        original = board.read("A")
+        show = self.footer("A", ["model", "task-progress"])
+        hide = self.footer("A", ["model"])
+        visible, hidden, restored = self.session(show, hide, show)
+        self.assertIn("Read fișier", footer_text(visible))
+        self.assertEqual(footer_text(hidden), "TestModel")
+        self.assertEqual(visible, restored)
+        self.assertEqual(board.read("A"), original)
+        _, _, hidden, latest = self.session(
+            hide, self.write({"op": "done", "id": 1}, expected_revision=original["revision"]),
+            hide, show,
+        )
+        self.assertEqual(footer_text(hidden), "TestModel")
+        self.assertIn("1/3", footer_text(latest))
+        self.assertEqual(self.hook("Stop")["decision"], "block")
+
+    def test_visibility_is_not_a_tool_operation(self):
+        inventory, initial, hide, show = self.session(
+            ("tools/list", {}), self.write(START), self.write({"op": "hide"}), self.write({"op": "show"}),
+        )
+        update = next(t for t in inventory["tools"] if t["name"] == "todo_update")
+        change = update["inputSchema"]["properties"]["changes"]["items"]
+        self.assertFalse({"hide", "show"}.intersection(change["properties"]["op"]["enum"]))
+        self.assertNotIn("visible", initial["structuredContent"]["checklist"])
+        self.assertTrue(hide["isError"])
+        self.assertTrue(show["isError"])
+        self.assertEqual(board.read("A")["revision"], 1)
 
     def test_once_only_review_and_side_requests(self):
         self.session(self.write(START))
@@ -115,9 +161,9 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(self.hook("Interrupt"), {})
         self.session(self.write({"op": "move", "id": 3, "before": 2}, review=False))
         self.assertEqual(self.hook("Stop"), {})
-        self.session(self.write({"op": "touch"}, {"op": "hide"}))
+        self.session(self.write({"op": "touch"}))
         self.assertEqual(self.hook("Stop")["decision"], "block")
-        self.session(self.write({"op": "show"}, review=False))
+        self.session(self.write({"op": "touch"}, review=False))
         self.assertEqual(self.hook("Stop"), {})
         self.session(self.write({"op": "pause"}))
         self.assertIn("paused", str(self.hook("UserPromptSubmit")))
@@ -150,9 +196,12 @@ class IntegrationTests(unittest.TestCase):
         self.data.mkdir()
         (self.data / "tasks.sqlite3").write_bytes(b"invalid database")
         self.assertEqual(json.loads(self.run_script("lifecycle.py", json.dumps(self.event("Stop")))), {})
-        error, fallback = self.session(self.write(START), self.footer("A"))
+        error, fallback, hidden = self.session(
+            self.write(START), self.footer("A"), self.footer("A", ["model"]),
+        )
         self.assertTrue(error["isError"])
-        self.assertIn("unavailable", fallback["contents"][0]["text"])
+        self.assertIn("unavailable", footer_text(fallback))
+        self.assertEqual(footer_text(hidden), "TestModel")
 
 
 if __name__ == "__main__":

@@ -3,23 +3,26 @@
 import json
 import os
 from pathlib import Path
-from queue import Empty, Queue
 import shutil
 import subprocess
 import sys
 import tempfile
-import threading
 import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PLUGIN = "codex-todo@local-todos"
+sys.path.insert(0, str(ROOT))
+from install import PLUGIN, app_server, codex_cli
+
+
+VERSION = "0.2.0"
+STATUS_ITEMS = ["model", "current-dir", "run-state"]
 
 
 def isolated_environment(root):
     # Do not forward credentials, profile paths or the invoking Codex thread.
     keep = {"PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC"}
-    env = {key: value for key, value in os.environ.items() if key.upper() in keep}
+    env = {key.upper(): value for key, value in os.environ.items() if key.upper() in keep}
     # Leave CODEX_TODO_HOME unset to exercise the installed plugin's default storage.
     for key in ("CODEX_HOME", "HOME", "APPDATA", "LOCALAPPDATA", "TMP"):
         directory = root / key
@@ -28,90 +31,54 @@ def isolated_environment(root):
     env["USERPROFILE"] = env["HOME"]
     env["TEMP"] = env["TMPDIR"] = env["TMP"]
     env["HTTP_PROXY"] = env["HTTPS_PROXY"] = "http://127.0.0.1:9"
+    # Avoid discovering the actual user's launcher, including on repeated runs.
+    real_bin = (Path.home() / ".local" / "bin").resolve()
+    test_bin = Path(env["HOME"]) / ".local" / "bin"
+    test_bin.mkdir(parents=True)
+    paths = [entry for entry in env["PATH"].split(os.pathsep)
+             if entry and Path(entry.strip('"')).resolve() != real_bin]
+    env["PATH"] = os.pathsep.join([str(test_bin), *paths])
     return env
 
 
-def read_responses(stream, replies):
-    for line in stream:
-        replies.put(line)
-    replies.put(None)
+def install_plugin(workspace, env):
+    """Run the actual installer in a disposable profile, outside the source tree."""
+    subprocess.run([sys.executable, "-I", "-B", str(ROOT / "install.py")],
+                   env=env, cwd=workspace, timeout=90, check=True)
+    return Path(env["CODEX_HOME"]) / "plugins" / "cache" / "local-todos" / "codex-todo" / VERSION
 
 
-def request(process, replies, number, method, params):
-    message = {"method": method, "params": params, "id": number}
-    process.stdin.write(json.dumps(message) + "\n")
-    process.stdin.flush()
-    while True:
-        try:
-            line = replies.get(timeout=20)
-        except Empty as exc:
-            raise TimeoutError(f"Codex did not answer {method}") from exc
-        if line is None:
-            raise RuntimeError(f"Codex closed stdout during {method}")
-        reply = json.loads(line)
-        if reply.get("id") != number:
-            continue  # Unrelated app-server notifications
-        if "error" in reply:
-            raise RuntimeError(f"{method} failed: {reply['error']}")
-        return reply["result"]
+def display_text(tree):
+    if isinstance(tree, str):
+        return tree
+    return "".join(display_text(child) for child in (tree or {}).get("children", []))
 
 
+@unittest.skipUnless(os.name == "nt", "The Codex Todo viewer installer requires Windows")
 class CodexSmokeTest(unittest.TestCase):
     def test_installed_plugin(self):
-        executable = shutil.which("codex.cmd" if os.name == "nt" else "codex")
-        self.assertIsNotNone(executable, "Install the Codex CLI to run this smoke test")
-        cli = [
-            executable, "--disable", "remote_plugin", "--disable", "apps",
-            "--disable", "daemon_auto_start", "-c", "check_for_update_on_startup=false",
-            "-c", "analytics.enabled=false", "-c", "cli_auth_credentials_store=file",
-        ]
         with tempfile.TemporaryDirectory(prefix="todo smoke ") as tmp:
             root = Path(tmp)
             env = isolated_environment(root)
             workspace = root / "unrelated project"
             workspace.mkdir()
 
-            def install(cwd, *args):
-                result = subprocess.check_output(
-                    [*cli, "plugin", *args, "--json"], env=env, cwd=cwd, timeout=30
-                )
-                return json.loads(result)
-
-            marketplace = install(ROOT, "marketplace", "add", ".")
-            self.assertEqual(marketplace["marketplaceName"], "local-todos")
-            plugin = install(workspace, "add", PLUGIN)
-            self.assertEqual(plugin["pluginId"], PLUGIN)
             home = Path(env["CODEX_HOME"])
-            installed = Path(plugin["installedPath"])
-            self.assertTrue(installed.resolve().is_relative_to(home.resolve()))
+            (home / "config.toml").write_text(
+                'cli_auth_credentials_store = "file"\n[tui]\n'
+                f'status_line = {json.dumps(STATUS_ITEMS)}\n'
+                '[tui.presets.8]\nlabel = "My status"\ninput = "/status"\n', encoding="utf-8"
+            )
+            self.assertIsNone(shutil.which("todo", path=env["PATH"]))
+            installed = install_plugin(workspace, env)
+            self.check_installation(installed, env)
 
-            with subprocess.Popen(
-                [*cli, "app-server", "--stdio"], cwd=workspace, env=env,
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8",
-            ) as process:
-                replies = Queue()
-                threading.Thread(
-                    target=read_responses, args=(process.stdout, replies), daemon=True
-                ).start()
-                try:
-                    init = request(process, replies, 1, "initialize", {
-                        "clientInfo": {"name": "todo-smoke", "version": "1.0"},
-                        "capabilities": {"experimentalApi": True},
-                    })
-                    self.assertTrue(home.samefile(init["codexHome"]))
-                    process.stdin.write('{"method":"initialized"}\n')
-                    uri = self.check_discovery(process, replies, installed)
-                    thread_id = self.check_footer(process, replies, uri)
-                finally:
-                    process.stdin.close()
-                    try:
-                        process.wait(timeout=15)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        raise
-            self.assertEqual(process.returncode, 0)
-            if os.name == "nt":
-                self.assertTrue((root / "LOCALAPPDATA/CodexTodo/tasks.sqlite3").is_file())
+            with app_server(codex_cli(), workspace, env) as (request, codex_home):
+                self.assertTrue(home.samefile(codex_home))
+                shown, hidden = self.check_config(request)
+                uri = self.check_discovery(request, installed)
+                thread_id = self.check_footer(request, uri, shown, hidden)
+            self.assertTrue((root / "LOCALAPPDATA/CodexTodo/tasks.sqlite3").is_file())
             # Exercise the installed script after the server exits. Use the same
             # local profile, without trusting any hooks in the user's configuration.
             for source in ("resume", "compact"):
@@ -125,14 +92,46 @@ class CodexSmokeTest(unittest.TestCase):
                 self.assertIn("Inspect", context)
             self.assertFalse(any(workspace.rglob("tasks.sqlite3")))
 
-    def check_discovery(self, process, replies, installed):
-        skills = request(process, replies, 2, "skills/list", {})["data"][0]
+    def check_installation(self, installed, env):
+        self.assertTrue(installed.resolve().is_relative_to(Path(env["CODEX_HOME"]).resolve()))
+        manifest = json.loads((installed / ".codex-plugin" / "plugin.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["version"], VERSION)
+        viewer = installed / "viewer.py"
+        self.assertTrue(viewer.is_file())
+        self.assertTrue((installed / "viewer_ui.py").is_file())
+        launcher = Path(env["HOME"]) / ".local" / "bin" / "todo.cmd"
+        resolved = shutil.which("todo", path=env["PATH"])
+        self.assertIsNotNone(resolved, "The installed todo launcher is absent from the test PATH")
+        self.assertTrue(launcher.samefile(resolved))
+        script = launcher.read_text(encoding="mbcs")
+        self.assertIn(f'"{viewer}"', script)
+        self.assertIn("pythonw.exe", script)
+        self.assertIn("CODEX_THREAD_ID", script)
+
+    def check_config(self, request):
+        config = request("config/read", {})["config"]
+        self.assertTrue(config["plugins"][PLUGIN]["enabled"])
+        self.assertTrue(ROOT.samefile(config["marketplaces"]["local-todos"]["source"]))
+        tui = config["tui"]
+        self.assertEqual(tui["status_line_provider"], {"server": "todo", "tool": "todo_footer"})
+        self.assertEqual(tui["status_line"], STATUS_ITEMS + ["task-progress"])
+        presets = tui["presets"]
+        self.assertEqual(presets["8"], {"label": "My status", "input": "/status"})
+        self.assertEqual(presets["1"]["label"], "Show tasks")
+        self.assertEqual(presets["2"]["label"], "Hide tasks")
+        show, hide = (presets[slot]["input"].split() for slot in ("1", "2"))
+        self.assertEqual(show, ["/statusline", *STATUS_ITEMS, "task-progress"])
+        self.assertEqual(hide, ["/statusline", *STATUS_ITEMS])
+        return show[1:], hide[1:]
+
+    def check_discovery(self, request, installed):
+        skills = request("skills/list", {})["data"][0]
         self.assertFalse(skills["errors"])
         self.assertIn("track-work", {
             s["name"].split(":")[-1] for s in skills["skills"]
             if s["pluginId"] == PLUGIN and s["enabled"]
         })
-        hooks = request(process, replies, 3, "hooks/list", {})["data"][0]
+        hooks = request("hooks/list", {})["data"][0]
         self.assertFalse(hooks["errors"])
         enabled = [h for h in hooks["hooks"] if h["pluginId"] == PLUGIN and h["enabled"]]
         self.assertEqual(
@@ -142,7 +141,7 @@ class CodexSmokeTest(unittest.TestCase):
         for hook in enabled:
             self.assertIn(str(installed), hook["command"])
 
-        servers = request(process, replies, 4, "mcpServerStatus/list", {"serverName": "todo"})
+        servers = request("mcpServerStatus/list", {"serverName": "todo"})
         self.assertEqual(len(servers["data"]), 1)
         server = servers["data"][0]
         self.assertEqual(server["pluginId"], PLUGIN)
@@ -153,24 +152,25 @@ class CodexSmokeTest(unittest.TestCase):
         self.assertEqual(entry["type"], "statusline")
         return entry["resourceUri"]
 
-    def check_footer(self, process, replies, uri):
+    def check_footer(self, request, uri, shown, hidden):
         # A local thread provides the real MCP routing metadata. No model turn is started.
-        started = request(process, replies, 5, "thread/start", {
+        started = request("thread/start", {
             "ephemeral": True, "sandbox": "read-only",
         })
         thread_id = started["thread"]["id"]
-        update = request(process, replies, 6, "mcpServer/tool/call", {
-            "threadId": thread_id, "server": "todo", "tool": "todo_update",
-            "arguments": {"changes": [
-                {"op": "start", "goal": "Smoke test", "tasks": ["Install", "Inspect"]},
-                {"op": "done", "id": 1},
-            ]},
-        })
-        self.assertFalse(update.get("isError"), update)
 
-        def footer(number, displayed_id):
-            state = {"thread": {"id": displayed_id, "model": {"display_name": "SmokeModel"}}}
-            result = request(process, replies, number, "mcpServer/resource/read", {
+        def update(change, revision):
+            result = request("mcpServer/tool/call", {
+                "threadId": thread_id, "server": "todo", "tool": "todo_update",
+                "arguments": {"changes": [change], "expected_revision": revision},
+            })
+            self.assertFalse(result.get("isError"), result)
+
+        def footer(items, displayed_id=thread_id):
+            state = {"thread": {"id": displayed_id, "model": {"display_name": "SmokeModel"},
+                                "agent": {"state": "working"}, "workspace": {"cwd": r"C:\SmokeProject"}},
+                     "config": {"statusline_items": items}}
+            result = request("mcpServer/resource/read", {
                 "server": "todo", "uri": uri,
                 "_meta": {"com.openai/codex-statusline-state": state},
             })
@@ -179,13 +179,21 @@ class CodexSmokeTest(unittest.TestCase):
             self.assertEqual(content["uri"], uri)
             return json.loads(content["text"])
 
-        tree = footer(7, thread_id)
-        self.assertEqual(tree["type"], "col")
-        self.assertIn("1/2", tree["children"][0]["children"][0])
-        self.assertIn("Inspect", tree["children"][2]["children"][0])
-        row = footer(8, "00000000-0000-4000-8000-000000000001")
+        update({"op": "start", "goal": "Smoke test", "tasks": ["Install", "Inspect"]}, 0)
+        self.assertIn("▶ #1 Install", display_text(footer(shown)))
+        row = footer(hidden)
         self.assertEqual(row["type"], "row")
-        self.assertEqual(row["children"][0]["children"], ["SmokeModel"])
+        self.assertNotIn("Install", display_text(row))
+        for field in ("SmokeModel", "SmokeProject", "Working"):
+            self.assertIn(field, display_text(row))
+        update({"op": "done", "id": 1}, 1)
+        self.assertEqual(row, footer(hidden))
+        tree = footer(shown)
+        self.assertEqual(tree["type"], "col")
+        self.assertLessEqual(len(tree["children"]), 3)
+        self.assertIn("1/2", display_text(tree))
+        self.assertIn("▶ #2 Inspect", display_text(tree))
+        self.assertEqual(row, footer(shown, "00000000-0000-4000-8000-000000000001"))
         return thread_id
 
 

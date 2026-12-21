@@ -1,8 +1,11 @@
+import json
 import os
+import sqlite3
 import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -35,13 +38,30 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(first["last_turn"], "t1")
         self.assertEqual(first["revision"], 1)
         self.assertIsNone(board.read("two"))
-        second = board.update("two", [START, {"op": "hide"}])
-        self.assertTrue(first["visible"])
-        self.assertFalse(second["visible"])
+        second = board.update("two", [START, {"op": "pause"}])
+        self.assertNotIn("visible", first)
+        self.assertFalse(first["paused"])
+        self.assertTrue(second["paused"])
         self.assertEqual(board.read("one"), first)
         self.assertIsNone(self.apply({"op": "clear"}))
         self.assertIsNone(board.read("one"))
         self.assertEqual(board.read("two"), second)
+
+    def test_legacy_visibility_is_ignored_and_retired_on_next_edit(self):
+        original = self.apply(START, {"op": "block", "id": 1, "note": "Waiting for CSV"},
+                              {"op": "move", "id": 2}, {"op": "pause"})
+        payload = dict(original, visible=False)
+        revision = payload.pop("revision")
+        legacy = json.dumps(payload)
+        with closing(sqlite3.connect(self.home / "tasks.sqlite3")) as db:
+            with db:
+                db.execute("UPDATE boards SET payload = ? WHERE thread_id = 'one'", (legacy,))
+            query = "SELECT payload FROM boards WHERE thread_id = 'one'"
+            self.assertEqual(board.read("one"), original)
+            self.assertEqual(db.execute(query).fetchone()[0], legacy)
+            updated = self.apply({"op": "resume"}, expected_revision=revision)
+            self.assertEqual(updated, dict(original, paused=False, revision=revision + 1))
+            self.assertNotIn("visible", json.loads(db.execute(query).fetchone()[0]))
 
     def test_default_location_and_absolute_override_only(self):
         del os.environ["CODEX_TODO_HOME"]
@@ -97,14 +117,9 @@ class BoardTests(unittest.TestCase):
                 self.apply({"op": "done", "id": 1}, expected_revision=revision)
         self.assertEqual(self.statuses()[1], "active")
 
-    def test_paused_and_hidden_are_independent(self):
-        self.apply(START, turn_id="t1")
-        hidden = self.apply({"op": "hide"}, turn_id="t2")
-        self.assertFalse(hidden["visible"])
-        self.assertFalse(hidden["paused"])
-        self.assertEqual(hidden["last_turn"], "t1")
-        paused = self.apply({"op": "pause"}, {"op": "show"}, turn_id="t3")
-        self.assertTrue(paused["visible"])
+    def test_paused_tracking_suppresses_review_until_work_continues(self):
+        original = self.apply(START, turn_id="t1")
+        paused = self.apply({"op": "pause"}, turn_id="t3")
         self.assertTrue(paused["paused"])
         self.assertEqual(paused["last_turn"], "")
         self.assertEqual(self.apply({"op": "touch"}, turn_id="t4")["last_turn"], "")
@@ -113,7 +128,7 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(resumed["last_turn"], "")
         touched = self.apply({"op": "touch"}, turn_id="t6")
         self.assertEqual(touched["last_turn"], "t6")
-        self.assertEqual(touched["tasks"], hidden["tasks"])
+        self.assertEqual(touched["tasks"], original["tasks"])
         self.assertEqual(self.apply({"op": "done", "id": 1})["last_turn"], "")
 
     def test_atomic_validation(self):
@@ -127,6 +142,7 @@ class BoardTests(unittest.TestCase):
         old = self.apply(START)
         for bad in (
             1, {}, {"op": "unknown"}, {"op": []}, {"op": "clear", "thread_id": "two"},
+            {"op": "hide"}, {"op": "show"}, {"op": "touch", "visible": True},
             {"op": "done", "id": True}, {"op": "focus", "id": 0}, {"op": "skip", "id": 1.0},
             {"op": "move", "id": 2, "before": 99}, {"op": "add", "title": " "},
             {"op": "edit", "id": 2, "title": "A\nB"}, {"op": "add", "title": "x" * 241},

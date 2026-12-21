@@ -1,7 +1,7 @@
 {
   "name": "codex-todo",
-  "version": "0.1.0",
-  "description": "Track ordered steps, focus, and blockers for long-running work in each Codex conversation.",
+  "version": "0.2.0",
+  "description": "Track ordered steps, focus, and blockers in each Codex conversation. View progress in the terminal or open the full checklist locally with !todo.",
   "skills": "./skills/",
   "mcpServers": "./.mcp.json",
   "hooks": "./hooks/hooks.json",
@@ -13,7 +13,7 @@
     "brandColor": "#0E9384",
     "defaultPrompt": [
       "Show the checklist for this conversation.",
-      "Track the steps of this job and keep the current focus visible."
+      "Track the steps of this job and keep the focus up to date."
     ]
   }
 }

@@ -1,6 +1,6 @@
 ---
 name: track-work
-description: Maintain Codex Todo's live checklist for this conversation when executing work with three or more meaningful steps, resuming tracked work, or managing the task list, focus, visibility or tracking. Skip simple questions and unrelated side requests.
+description: Maintain Codex Todo's live checklist for this conversation when executing work with three or more meaningful steps, resuming tracked work, or managing tasks, focus or tracking. Skip simple questions and unrelated side requests.
 ---
 
 # Track work
@@ -17,7 +17,8 @@ Use the plugin's `todo_read` and `todo_update` MCP tools. The terminal footer re
 
 ## Managing the checklist
 
-- “Show tasks” reads and lists all steps in order, with stable IDs, focus, statuses and blockers. “Show task panel” uses `show`. “Hide tasks” uses `hide` and leaves tracking active.
+- “Show tasks” reads and lists all steps in chat, in order, including IDs, focus, statuses and blockers.
+- The user controls the terminal display locally. For visibility requests, explain that `/presets` then `1` shows the panel and `/presets` then `2` hides it. Both leave tracking active. Typing `!todo` in the Codex CLI opens the full read-only Windows viewer. Do not edit the checklist or settings to change the display.
 - `pause` suspends automatic updates and reminders. `resume` re-enables tracking. `clear` removes this thread's checklist only on explicit request.
 - Use `add` with a title, `edit` with an ID and title, or `move` with an ID. Optional `before` refers to another ID. Omitting it appends the item. Use `focus` to switch or unblock. Reopen a finished task before focusing it.
 - For list management alone, set top-level `review:false` and stop after the requested change. For example, at revision 5, use `{"expected_revision":5,"review":false,"changes":[{"op":"move","id":4,"before":2}]}`. Do not execute tasks just because they were listed or moved.

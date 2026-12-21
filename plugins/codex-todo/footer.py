@@ -5,7 +5,8 @@ import re
 from collections import Counter
 
 
-_ROWS = 4
+_NEIGHBORS = 3
+_BAR_WIDTH = 8
 _STYLE = {
     "done": ("✓", "green"),
     "active": ("▶", "accent"),
@@ -13,7 +14,7 @@ _STYLE = {
     "blocked": ("!", "yellow"),
     "skipped": ("−", "status-metadata"),
 }
-_DEFAULT_ITEMS = ("model-with-reasoning", "current-dir", "context-used", "run-state")
+_DEFAULT_ITEMS = ("model-with-reasoning", "current-dir", "context-used", "run-state", "task-progress")
 _UNSAFE = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\ud800-\udfff]")
 
 
@@ -24,13 +25,34 @@ def _text(value, color, *, limit=160, **style):
         value = value[:limit - 1].rstrip() + "…"
     return {
         "type": "text",
-        "props": {"maxLines": 1, "color": color, **style},
+        "props": {"color": color, **style},
         "children": [value],
     }
 
 
+def _line(parts, separator=""):
+    # Clamp the entire line, not just individual fields. Codex does not report
+    # terminal dimensions in the provider snapshot.
+    children = []
+    for part in parts:
+        if children and separator:
+            children.append(separator)
+        children.append(part)
+    return {"type": "text", "props": {"maxLines": 1}, "children": children}
+
+
+def _task(task, limit):
+    status = task["status"]
+    symbol, color = _STYLE[status]
+    label = f"{symbol} #{task['id']} {task['title']}"
+    if status == "blocked" and task.get("note"):
+        label += " — " + task["note"]
+    return _text(label, color, limit=limit, weight="bold" if status == "active" else "normal",
+                 italic=status == "skipped")
+
+
 def _checklist(board):
-    if not board or not board.get("visible", True):
+    if not board:
         return []
     tasks = board.get("tasks", [])
     counts = Counter(task["status"] for task in tasks)
@@ -39,31 +61,33 @@ def _checklist(board):
     if done == total:
         return []
 
-    # Keep a little prior context, then fill the viewport with upcoming tasks.
+    # If everything left is blocked, lead with the first blocker.
     anchor = next(key for key in ("active", "pending", "blocked") if counts[key])
     focus = next(i for i, t in enumerate(tasks) if t["status"] == anchor)
-    start = max(0, min(focus - 1, len(tasks) - _ROWS))
-    after = len(tasks) - start - _ROWS
-    filled = done * 8 // total
-    header = [f"{done}/{total}", "█" * filled + "░" * (8 - filled)]
+    filled = done * _BAR_WIDTH // total
+    header = [_text(f"{done}/{total}", "status-progress", weight="bold"), " "]
+    if filled:
+        header.append(_text("━" * filled, "green"))
+    header.append(_text("─" * (_BAR_WIDTH - filled), "status-metadata"))
     if board.get("paused"):
-        header.insert(0, "Paused")
-    if start:
-        header.append(f"↑{start}")
-    if after > 0:
-        header.append(f"↓{after}")
+        header.extend([" ", _text("Paused", "yellow")])
+    header.extend([" ", _task(tasks[focus], 72)])
     if counts["skipped"]:
-        header.append(f"{counts['skipped']} skipped")
-    header.append(board["goal"])
-    result = [_text("  ".join(header), "status-progress", weight="bold")]
-    for task in tasks[start:start + _ROWS]:
-        status = task["status"]
-        symbol, color = _STYLE[status]
-        label = f"{symbol} #{task['id']}  {task['title']}"
-        if status == "blocked" and task.get("note"):
-            label += " — " + task["note"]
-        result.append(_text(label, color, weight="bold" if status == "active" else "normal",
-                            italic=status == "skipped"))
+        header.extend([" · ", _text(f"{counts['skipped']} skipped", "status-metadata")])
+    if board["goal"] != tasks[focus]["title"]:
+        header.extend([" · ", _text(board["goal"], "status-metadata", limit=60)])
+    result = [_line(header)]
+
+    # Show one predecessor and two successors when possible. Keep list order
+    # even when task IDs have been reordered.
+    start = max(0, min(focus - 1, len(tasks) - _NEIGHBORS - 1))
+    window = tasks[start:start + _NEIGHBORS + 1]
+    if len(window) > 1:
+        limit = 60 // (len(window) - 1)
+        nearby = [_task(task, limit) for i, task in enumerate(window, start) if i != focus]
+        if len(tasks) > len(window):
+            nearby.append(_text(f"+{len(tasks) - len(window)} more", "status-metadata"))
+        result.append(_line(nearby, " · "))
     return result
 
 
@@ -83,7 +107,16 @@ def _limits(account):
     return fields
 
 
-def _status_row(state):
+def _selected_items(state):
+    return (state.get("config") or {}).get("statusline_items", _DEFAULT_ITEMS)
+
+
+def wants_tasks(state: dict) -> bool:
+    """Use the current CLI preset, independent of persisted task data."""
+    return "task-progress" in _selected_items(state)
+
+
+def _status_row(state, compact):
     """Recreate the requested built-in fields that Codex supplies to providers."""
     thread = state.get("thread") or {}
     account = state.get("account") or {}
@@ -133,20 +166,25 @@ def _status_row(state):
         fields["estimated-thread-cost"] = (f"${cost['total_cost_usd']:.2f}", "status-usage")
 
     items = []
-    for key in dict.fromkeys(config.get("statusline_items", _DEFAULT_ITEMS)):
+    for key in dict.fromkeys(_selected_items(state)):
         if key in fields:
             value, color = fields[key]
             if value:
-                items.append(_text(value, color, limit=40))
+                if compact:
+                    items.append(_text(value, color, limit=20))
+                else:
+                    items.append(_text(value, color, limit=40, maxLines=1))
     if items:
+        if compact:
+            return _line(items, " · ")
         return {"type": "row", "props": {"gap": 2, "rowGap": 0, "wrap": "wrap"}, "children": items}
     return None
 
 
 def render(state: dict, board: dict | None) -> dict | None:
-    """Use one clamped line per task and let the client wrap the status fields."""
-    rows = _checklist(board)
-    status = _status_row(state)
+    """Reserve a row for Codex hints by limiting the active footer to three lines."""
+    rows = _checklist(board) if wants_tasks(state) else []
+    status = _status_row(state, compact=bool(rows))
     if not rows:
         return status
     if status:

@@ -18,10 +18,7 @@ ID = {"type": "integer", "minimum": 1}
 CHANGE = {
     "type": "object",
     "properties": {
-        "op": {"type": "string", "enum": [
-            "start", "add", "edit", "move", "focus", "done", "block", "skip",
-            "reopen", "pause", "resume", "hide", "show", "clear", "touch",
-        ]},
+        "op": {"type": "string", "enum": list(board.OPERATIONS)},
         "goal": LABEL,
         "tasks": {"type": "array", "items": LABEL, "minItems": 1, "maxItems": board.MAX_TASKS},
         "replace": {"type": "boolean", "description": "Only after the user authorizes replacing unfinished work."},
@@ -38,7 +35,7 @@ TOOLS = [
     {
         "name": "todo_read",
         "title": "Read current checklist",
-        "description": "Read the ordered tasks, focus, visibility, pause state and revision for this conversation.",
+        "description": "Read the ordered tasks, focus, pause state and revision for this conversation.",
         "inputSchema": EMPTY,
         "annotations": READ_ONLY,
     },
@@ -49,7 +46,7 @@ TOOLS = [
             "Update this conversation's local checklist atomically. Start with goal and tasks (titles). "
             "Add takes title, edit takes id and title, move takes id. Add/move accept before (task id). "
             "Focus, done, block, skip, reopen take id and optional note. Mark done after verification. "
-            "Touch marks continuation of existing work. Pause, resume, hide, show, clear or touch take no fields. "
+            "Touch marks continuation of existing work. Pause, resume, clear or touch take no fields. "
             "Only clear on explicit request. The next pending step gains focus automatically."
         ),
         "inputSchema": {
@@ -140,8 +137,8 @@ def read_footer(params):
     state = _object(params.get("_meta", {})).get(STATUS_KEY, {})
     state = state if isinstance(state, dict) else {}
     try:
-        thread = _object(state.get("thread", {}))
-        current = board.read(thread.get("id")) if thread.get("id") else None
+        thread_id = _object(state.get("thread", {})).get("id")
+        current = board.read(thread_id) if thread_id and footer.wants_tasks(state) else None
         tree = footer.render(state, current)
     except (ValueError, KeyError, TypeError, AttributeError, OSError, sqlite3.Error):
         # A failed resources/read disables the provider until it is reselected.
@@ -155,7 +152,7 @@ def respond(method, params):
         return {
             "protocolVersion": protocol if protocol in PROTOCOLS else PROTOCOLS[0],
             "capabilities": {"tools": {}, "resources": {}},
-            "serverInfo": {"name": "codex-todo", "version": "0.1.0"},
+            "serverInfo": {"name": "codex-todo", "version": "0.2.0"},
         }
     if method == "ping":
         return {}

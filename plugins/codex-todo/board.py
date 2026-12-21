@@ -24,8 +24,9 @@ _FIELDS = {
     "edit": {"id", "title"},
     "move": {"id", "before"},
     **{op: {"id", "note"} for op in _TRANSITIONS},
-    **{op: set() for op in ("pause", "resume", "show", "hide", "clear", "touch")},
+    **{op: set() for op in ("pause", "resume", "clear", "touch")},
 }
+OPERATIONS = tuple(_FIELDS)
 
 
 def _database() -> Path:
@@ -81,7 +82,6 @@ def _start(board, change):
     return {
         "goal": _text(change.get("goal"), "goal"),
         "tasks": [_task(i, title) for i, title in enumerate(titles, 1)],
-        "visible": board["visible"] if board else True,
         "paused": False,
     }
 
@@ -115,11 +115,6 @@ def _apply(board, change, turn_id):
         board = _start(board, change)
     if board is None:
         raise ValueError("No checklist in this thread. Start one first")
-    if op in ("hide", "show"):
-        board["visible"] = op == "show"
-        if not turn_id:
-            board["last_turn"] = ""
-        return board
     if op in ("pause", "resume"):
         board["paused"] = op == "pause"
         board["last_turn"] = ""
@@ -161,6 +156,9 @@ def _load(db, thread_id):
     if payload is None:
         return revision, None
     board = json.loads(payload)
+    # v0.1 saved visibility with the tasks. The terminal now owns that setting.
+    # Leave existing rows untouched until the next checklist edit.
+    board.pop("visible", None)
     board["revision"] = revision
     return revision, board
 
