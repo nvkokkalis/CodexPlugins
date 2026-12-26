@@ -1,4 +1,4 @@
-# Codex Todo 0.2
+# Codex Todo 0.3
 
 A live, ordered checklist for long-running work in the Codex terminal. Each conversation has its own list. Reopening the same conversation restores it, even when you start Codex from a different directory.
 
@@ -29,7 +29,7 @@ The viewer stays on the conversation that opened it, even when you switch chats.
 
 ## Set up on Windows
 
-Tested with Codex CLI 0.179.0 and Python 3.14. The plugin needs Python 3.10+ with Tkinter and `pythonw.exe`. Put `python` and the Codex CLI on PATH. The plugin uses only the Python standard library.
+Tested with Codex CLI 0.180.0 and Python 3.14. The plugin needs Python 3.10+ with Tkinter and `pythonw.exe`. Put `python` and the Codex CLI on PATH. The plugin uses only the Python standard library.
 
 To install or refresh the plugin, run this from the source folder in PowerShell.
 
@@ -43,7 +43,7 @@ The installer registers this local marketplace, installs the plugin, selects **C
 2. Try “Create a checklist with Inspect, Implement, and Test. Focus on Implement and wait.” Then type `!todo` in the composer.
 3. If the footer is missing, use `/statusline` → **Choose a status line provider** → **Codex Todo** and select preset 1.
 
-Codex runs an installed copy. After upgrading from 0.1, your tasks, notes and focus remain intact. The old visibility flag is ignored. See the [Codex hook review guide](https://learn.chatgpt.com/docs/hooks) and [CLI statusline guide](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/skills/src/assets/samples/create-statusline/SKILL.md).
+Codex runs an installed copy. Upgrading from 0.1 or 0.2 preserves tasks, notes and focus without a database migration. The old visibility flag is ignored. See the [Codex hook review guide](https://learn.chatgpt.com/docs/hooks) and [CLI statusline guide](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/skills/src/assets/samples/create-statusline/SKILL.md).
 
 ## Working with a checklist
 
@@ -61,6 +61,33 @@ The skill asks Codex to start a list for jobs with at least three meaningful ste
 | Clear tasks | Remove the current conversation's checklist |
 
 Quick side questions leave the list alone. On resumed work, Codex can recover the goal, focus and blockers. The completion hook asks for at most one review when the current turn tracked work and actionable steps remain. Paused, blocked-only and management-only turns do not need a review.
+
+## Context usage in 0.3
+
+The session hook supplies one short tracking reminder on startup, resume or compaction when idle. Ordinary prompts add no Todo text for empty or finished lists. With open work they include focus, revision and counts. Recovery adds the goal and up to three blockers. Paused lists get a short pause reminder.
+
+**MCP clients upgrading from 0.2** should request the full view explicitly if they need `checklist.tasks`. The text and structured tool results carry the same data.
+
+| Tool call | Result |
+|---|---|
+| `todo_read()` or `todo_read(mode="summary")` | Goal, revision, pause state, progress, focus and up to three blockers with abbreviated reasons |
+| `todo_read(mode="full")` | Ordered tasks, complete notes and the other saved checklist fields |
+| `todo_update(...)` | Revision, pause state, progress, focus and up to five changed IDs and statuses. `more_changed` counts any additional changes |
+
+Use the returned revision for the next edit. On a conflict, refresh and reconcile before retrying. An empty or cleared list returns `{"checklist":null}`. Start an empty list with `expected_revision=0`. The footer and viewer continue to read the complete local data.
+
+### Measured update sizes
+
+Each run created a checklist with short titles and no notes, then completed one task per call. Counts measure JSON characters in the text result. The full run includes creation and all completions. Actual token use and prompt cache hits depend on the Codex session.
+
+| Tasks | First completion in 0.2 | First completion in 0.3 | Full run in 0.2 | Full run in 0.3 |
+|---:|---:|---:|---:|---:|
+| 5 | 438 | 200 | 2,602 | 1,223 |
+| 20 | 1,525 | 201 | 31,471 | 4,329 |
+| 100 | 7,367 | 202 | 729,315 | 20,997 |
+| 200 | 14,867 | 202 | 2,928,865 | 42,398 |
+
+Run `python -B tests/test_context.py` to reproduce the comparison using the full view as the 0.2 baseline. The measured baseline matches the original 0.2 plugin. Longer focus titles and larger batches can increase individual response sizes.
 
 ## Local data and controls
 

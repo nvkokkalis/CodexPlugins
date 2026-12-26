@@ -6,6 +6,7 @@ import sys
 
 import board
 import footer
+import summary
 
 
 URI = "ui://codex-todo/footer"
@@ -35,8 +36,12 @@ TOOLS = [
     {
         "name": "todo_read",
         "title": "Read current checklist",
-        "description": "Read the ordered tasks, focus, pause state and revision for this conversation.",
-        "inputSchema": EMPTY,
+        "description": "Read goal, progress, focus, revision and up to three blockers. Use full for all ordered tasks and notes.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"mode": {"type": "string", "enum": ["summary", "full"], "default": "summary"}},
+            "additionalProperties": False,
+        },
         "annotations": READ_ONLY,
     },
     {
@@ -47,7 +52,7 @@ TOOLS = [
             "Add takes title, edit takes id and title, move takes id. Add/move accept before (task id). "
             "Focus, done, block, skip, reopen take id and optional note. Mark done after verification. "
             "Touch marks continuation of existing work. Pause, resume, clear or touch take no fields. "
-            "Only clear on explicit request. The next pending step gains focus automatically."
+            "Only clear on explicit request. Returns progress, revision, automatic focus and up to five changed IDs/statuses."
         ),
         "inputSchema": {
             "type": "object",
@@ -102,25 +107,33 @@ def call_tool(params):
     if name not in ("todo_update", "todo_read", "todo_footer"):
         raise ValueError("Unknown tool")
     try:
-        if name != "todo_update" and args:
-            raise ValueError("This tool takes no arguments")
         if name == "todo_footer":
+            if args:
+                raise ValueError("This tool takes no arguments")
             return _text("Select Codex Todo in /statusline to see the current checklist.")
         if name == "todo_read":
+            mode = args.get("mode", "summary")
+            if args.keys() - {"mode"} or mode not in ("summary", "full"):
+                raise ValueError("Expected only an optional mode of summary or full")
             current = board.read(thread_id)
+            if current is not None:
+                if mode == "full":
+                    current.pop("last_turn", None)
+                else:
+                    current = summary.overview(current)
         else:
             if args.keys() - {"changes", "review", "expected_revision"}:
                 raise ValueError("Unexpected update arguments")
             review = args.get("review", True)
             if type(review) is not bool:
                 raise ValueError("review must be a boolean")
-            current = board.update(
+            current, changed = board.update_with_changes(
                 thread_id, args.get("changes"),
                 turn_id=_turn_id(meta) if review else "",
                 expected_revision=args.get("expected_revision"),
             )
-        if current:
-            current.pop("last_turn", None)
+            if current is not None:
+                current = summary.acknowledgement(current, changed)
         payload = {"checklist": current}
         result = _text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
         result["structuredContent"] = payload
@@ -152,7 +165,7 @@ def respond(method, params):
         return {
             "protocolVersion": protocol if protocol in PROTOCOLS else PROTOCOLS[0],
             "capabilities": {"tools": {}, "resources": {}},
-            "serverInfo": {"name": "codex-todo", "version": "0.2.0"},
+            "serverInfo": {"name": "codex-todo", "version": "0.3.0"},
         }
     if method == "ping":
         return {}

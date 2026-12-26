@@ -179,6 +179,14 @@ def read(thread_id: str) -> dict | None:
 def update(thread_id: str, changes: list[dict], *, turn_id: str = "",
            expected_revision: int | None = None) -> dict | None:
     """Apply one all-or-nothing batch. Revision zero means no current checklist."""
+    current, _ = update_with_changes(thread_id, changes, turn_id=turn_id,
+                                     expected_revision=expected_revision)
+    return current
+
+
+def update_with_changes(thread_id: str, changes: list[dict], *, turn_id: str = "",
+                        expected_revision: int | None = None) -> tuple[dict | None, list[dict]]:
+    """Return the committed snapshot and final task changes from the same transaction."""
     _identifier(thread_id, "thread ID")
     if turn_id != "":
         _identifier(turn_id, "turn ID")
@@ -197,16 +205,30 @@ def update(thread_id: str, changes: list[dict], *, turn_id: str = "",
         revision, board = _load(db, thread_id)
         if expected_revision is not None and expected_revision != (revision if board else 0):
             raise ValueError("Checklist changed. Read the current revision and retry")
+        # Compare final task values to catch automatic focus changes without
+        # reporting intermediate states or every neighbor shifted by a move.
+        before = {t["id"]: (i, t.copy()) for i, t in enumerate(board["tasks"])} if board else {}
+        moved = set()
         for change in changes:
             board = _apply(board, change, turn_id)
+            if change["op"] in ("start", "clear"):
+                before.clear()
+                moved.clear()
+            elif change["op"] == "move":
+                moved.add(change["id"])
 
         # A clear removes all task data but keeps the counter to reject old edits
         # if a new list starts in this same thread.
         revision += 1
         payload = None
+        changed = []
         if board is not None:
+            for index, task in enumerate(board["tasks"]):
+                old_index, old_task = before.get(task["id"], (None, None))
+                if task != old_task or (task["id"] in moved and index != old_index):
+                    changed.append(task)
             board.pop("revision", None)
             payload = json.dumps(board, ensure_ascii=False, separators=(",", ":"))
             board["revision"] = revision
         db.execute("INSERT OR REPLACE INTO boards VALUES (?, ?, ?)", (thread_id, revision, payload))
-        return board
+        return board, changed

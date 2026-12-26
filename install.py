@@ -102,7 +102,7 @@ def app_server(cli, cwd, env=None):
 
         try:
             init = request("initialize", {
-                "clientInfo": {"name": "codex-todo-setup", "version": "0.2.0"},
+                "clientInfo": {"name": "codex-todo-setup", "version": "0.3.0"},
                 "capabilities": {"experimentalApi": True},
             })
             process.stdin.write('{"method":"initialized"}\n')

@@ -69,6 +69,16 @@ class IntegrationTests(unittest.TestCase):
             "_meta": {"threadId": thread, "x-codex-turn-metadata": {"turn_id": turn}},
         })
 
+    def read(self, **args):
+        return ("tools/call", {"name": "todo_read", "arguments": args, "_meta": {"threadId": "A"}})
+
+    def checklist(self, reply):
+        self.assertFalse(reply["isError"], reply)
+        payload = reply["structuredContent"]
+        self.assertEqual(json.loads(reply["content"][0]["text"]), payload)
+        self.assertNotIn("last_turn", reply["content"][0]["text"])
+        return payload["checklist"]
+
     def footer(self, thread, items=("task-progress",)):
         state = {"thread": {"id": thread, "model": {"display_name": "TestModel"}},
                  "config": {"statusline_items": list(items)}}
@@ -88,11 +98,20 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(info["version"], manifest["version"])
 
     def test_idle_prompt_and_recovery_after_restart(self):
-        ctx = self.hook("UserPromptSubmit", prompt="Hello")["hookSpecificOutput"]
-        self.assertIn("track-work", ctx["additionalContext"])
+        self.assertEqual(self.hook("UserPromptSubmit", prompt="Hello"), {})
+        for source in ("startup", "compact", "resume"):
+            ctx = self.hook("SessionStart", source=source)["hookSpecificOutput"]
+            self.assertIn("track-work", ctx["additionalContext"])
+            self.assertLess(len(ctx["additionalContext"]), 100)
         self.assertFalse(self.data.exists())
         self.session(self.write(START, {"op": "block", "id": 1, "note": "Waiting on CSV"}))
-        read, = self.session(("tools/call", {"name": "todo_read", "_meta": {"threadId": "A"}}))
+        prompt = self.hook("UserPromptSubmit")["hookSpecificOutput"]["additionalContext"]
+        self.assertNotIn("Waiting on CSV", prompt)
+        self.assertNotIn("Check imports", prompt)
+        state = json.loads(prompt.splitlines()[-1])
+        self.assertEqual((state["revision"], state["blocked"], state["total"]), (1, 1, 3))
+        self.assertEqual(state["focus"], {"id": 2, "title": "Fix"})
+        read, = self.session(self.read(mode="full"))
         tasks = read["structuredContent"]["checklist"]["tasks"]
         self.assertEqual([t["status"] for t in tasks], ["blocked", "active", "pending"])
         for source in ("compact", "resume"):
@@ -102,8 +121,96 @@ class IntegrationTests(unittest.TestCase):
             for value in ("Check imports", "Fix", "Waiting on CSV", "fișier"):
                 self.assertIn(value, context)
         self.assertEqual(self.hook("SessionStart", source="fork"), {})
-        self.assertEqual(self.hook("SessionStart", source="resume", session_id="B"), {})
-        self.assertNotIn("Check imports", str(self.hook("UserPromptSubmit", session_id="B")))
+        self.assertNotIn("Check imports", str(self.hook("SessionStart", source="resume", session_id="B")))
+        self.assertEqual(self.hook("UserPromptSubmit", session_id="B"), {})
+        self.assertEqual(self.hook("UserPromptSubmit", agent_id="child"), {})
+        self.assertEqual(self.hook("UserPromptSubmit", permission_mode="plan"), {})
+        self.session(self.write({"op": "done", "id": 2}, {"op": "skip", "id": 3}))
+        blocked = self.hook("UserPromptSubmit")["hookSpecificOutput"]["additionalContext"]
+        self.assertIsNone(json.loads(blocked.splitlines()[-1])["focus"])
+        self.assertEqual(self.hook("Stop"), {})
+        self.session(self.write({"op": "done", "id": 1}))
+        self.assertEqual(self.hook("UserPromptSubmit"), {})
+        self.assertNotIn("Check imports", str(self.hook("SessionStart", source="resume")))
+
+    def test_read_modes_and_bounded_changes(self):
+        note = "Ș" * 500
+        start = dict(START, tasks=[f"Step {n}" for n in range(1, 10)])
+        replies = self.session(
+            self.read(), self.read(mode="full"), self.write(start, expected_revision=0),
+            self.write(*[{"op": "block", "id": n, "note": note} for n in range(1, 7)],
+                       expected_revision=1),
+            self.read(), self.read(mode="summary"), self.read(mode="full"),
+            self.read(mode="invalid"), self.read(thread_id="B"),
+        )
+        empty, full_empty, initial, ack, brief, explicit, full = map(self.checklist, replies[:7])
+        self.assertIsNone(empty)
+        self.assertIsNone(full_empty)
+        self.assertEqual(len(initial["changed"]), 5)
+        self.assertEqual(initial["more_changed"], 4)
+        self.assertEqual(ack["changed"], [{"id": n, "status": "blocked"} for n in range(1, 6)])
+        self.assertEqual(ack["more_changed"], 2)
+        self.assertEqual(ack["focus"], {"id": 7, "title": "Step 7"})
+        self.assertNotIn("Ș", str(ack))
+        self.assertNotIn("Step 9", str(ack))
+        self.assertEqual(brief, explicit)
+        self.assertNotIn("tasks", brief)
+        self.assertEqual(brief["goal"], START["goal"])
+        self.assertEqual(brief["blocked"], 6)
+        self.assertEqual([b["id"] for b in brief["blockers"]], [1, 2, 3])
+        self.assertEqual(brief["blockers"][0]["reason"], note[:140])
+        self.assertEqual([t["title"] for t in full["tasks"]], start["tasks"])
+        self.assertEqual(full["tasks"][5]["note"], note)
+        self.assertTrue(all(r["isError"] for r in replies[7:]))
+
+    def test_acknowledgements_follow_committed_state(self):
+        replies = self.session(
+            self.write(START), self.write({"op": "done", "id": 1, "note": "Private detail"}),
+            self.write({"op": "edit", "id": 3, "title": "Last"},
+                       {"op": "move", "id": 3, "before": 1}),
+            self.write({"op": "focus", "id": 3}), self.write({"op": "touch"}),
+            self.write({"op": "pause"}), self.read(), self.write({"op": "resume"}),
+            self.write({"op": "skip", "id": 3}, {"op": "block", "id": 2}),
+            self.read(), self.write({"op": "done", "id": 2}), self.read(),
+            self.read(mode="full"), self.write({"op": "clear"}), self.read(),
+        )
+        (_, done, moved, focused, touched, paused, paused_read, resumed, blocked,
+         blocked_read, completed, final, full, cleared, empty) = map(self.checklist, replies)
+        self.assertEqual(done, {
+            "revision": 2, "paused": False, "done": 1, "total": 3, "blocked": 0, "skipped": 0,
+            "focus": {"id": 2, "title": "Fix"},
+            "changed": [{"id": 1, "status": "done"}, {"id": 2, "status": "active"}],
+        })
+        self.assertEqual(moved["changed"], [{"id": 3, "status": "pending"}])
+        self.assertEqual(focused["changed"], [{"id": 3, "status": "active"}, {"id": 2, "status": "pending"}])
+        self.assertEqual(focused["focus"]["title"], "Last")
+        for result in (touched, paused, resumed):
+            self.assertEqual(result["changed"], [])
+        self.assertTrue(paused["paused"] and paused_read["paused"])
+        self.assertFalse(resumed["paused"])
+        for result in (blocked, blocked_read, completed, final):
+            self.assertIsNone(result["focus"])
+            self.assertEqual((result["skipped"], result["total"]), (1, 2))
+        self.assertEqual(blocked_read["blocked"], 1)
+        self.assertEqual(final["done"], 2)
+        self.assertEqual([t["id"] for t in full["tasks"]], [3, 1, 2])
+        self.assertEqual(full["tasks"][1]["note"], "Private detail")
+        self.assertIsNone(cleared)
+        self.assertIsNone(empty)
+
+    def test_moves_and_additions_only_report_net_changes(self):
+        replies = self.session(
+            self.write(START),
+            self.write({"op": "move", "id": 3, "before": 1}),
+            self.write({"op": "add", "title": "New", "before": 3}),
+            self.write({"op": "move", "id": 3}, {"op": "move", "id": 3, "before": 1}),
+            self.write({"op": "clear"}, START),
+        )
+        initial, moved, added, restored, replaced = map(self.checklist, replies)
+        self.assertEqual(moved["changed"], [{"id": 3, "status": "pending"}])
+        self.assertEqual(added["changed"], [{"id": 4, "status": "pending"}])
+        self.assertEqual(restored["changed"], [])
+        self.assertEqual(replaced["changed"], initial["changed"])
 
     def test_switching_threads_does_not_redirect_background_updates(self):
         _, _, before, _, after, other, _, completed = self.session(

@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT))
 from install import PLUGIN, app_server, codex_cli
 
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 STATUS_ITEMS = ["model", "current-dir", "run-state"]
 
 
@@ -159,12 +159,15 @@ class CodexSmokeTest(unittest.TestCase):
         })
         thread_id = started["thread"]["id"]
 
-        def update(change, revision):
+        def call(name, **arguments):
             result = request("mcpServer/tool/call", {
-                "threadId": thread_id, "server": "todo", "tool": "todo_update",
-                "arguments": {"changes": [change], "expected_revision": revision},
+                "threadId": thread_id, "server": "todo", "tool": name,
+                "arguments": arguments,
             })
             self.assertFalse(result.get("isError"), result)
+            payload = json.loads(result["content"][0]["text"])
+            self.assertEqual(payload, result["structuredContent"])
+            return payload["checklist"]
 
         def footer(items, displayed_id=thread_id):
             state = {"thread": {"id": displayed_id, "model": {"display_name": "SmokeModel"},
@@ -179,14 +182,26 @@ class CodexSmokeTest(unittest.TestCase):
             self.assertEqual(content["uri"], uri)
             return json.loads(content["text"])
 
-        update({"op": "start", "goal": "Smoke test", "tasks": ["Install", "Inspect"]}, 0)
+        start = {"op": "start", "goal": "Smoke test", "tasks": ["Install", "Inspect"]}
+        initial = call("todo_update", changes=[start], expected_revision=0)
+        self.assertNotIn("tasks", initial)
+        self.assertEqual(initial["focus"]["title"], "Install")
         self.assertIn("▶ #1 Install", display_text(footer(shown)))
         row = footer(hidden)
         self.assertEqual(row["type"], "row")
         self.assertNotIn("Install", display_text(row))
         for field in ("SmokeModel", "SmokeProject", "Working"):
             self.assertIn(field, display_text(row))
-        update({"op": "done", "id": 1}, 1)
+        result = call("todo_update", changes=[{"op": "done", "id": 1, "note": "Details"}],
+                      expected_revision=initial["revision"])
+        self.assertNotIn("Details", str(result))
+        brief = call("todo_read")
+        self.assertNotIn("tasks", brief)
+        self.assertEqual(brief["focus"], result["focus"])
+        self.assertEqual(brief["revision"], result["revision"])
+        full = call("todo_read", mode="full")
+        self.assertEqual(full["tasks"][0]["note"], "Details")
+        self.assertEqual([task["title"] for task in full["tasks"]], start["tasks"])
         self.assertEqual(row, footer(hidden))
         tree = footer(shown)
         self.assertEqual(tree["type"], "col")
