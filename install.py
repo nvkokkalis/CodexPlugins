@@ -12,7 +12,11 @@ from contextlib import contextmanager
 
 
 ROOT = Path(__file__).resolve().parent
-PLUGIN = "codex-todo@local-todos"
+MARKETPLACE = "nvkokkalis-plugins"
+LEGACY_MARKETPLACE = "local-todos"
+PLUGIN_NAME = "codex-todo"
+PLUGIN = f"{PLUGIN_NAME}@{MARKETPLACE}"
+LEGACY_PLUGIN = f"{PLUGIN_NAME}@{LEGACY_MARKETPLACE}"
 PROVIDER = {"server": "todo", "tool": "todo_footer"}
 MARKER = "@rem Codex Todo viewer launcher"
 DEFAULT_ITEMS = ["model-with-reasoning", "current-dir", "context-used", "run-state"]
@@ -62,6 +66,40 @@ def check_launcher(target):
     existing = shutil.which("todo")
     if existing and (not target.exists() or not Path(existing).samefile(target)):
         raise ValueError(f"Another todo command is already installed at {existing}.")
+
+
+def check_marketplaces(config, user, root):
+    """Only retire the old ID when this checkout owns the entire registration."""
+    for name in (MARKETPLACE, LEGACY_MARKETPLACE):
+        for layer in (config, user):
+            entry = (layer.get("marketplaces") or {}).get(name)
+            if entry is None:
+                continue
+            source = Path(entry.get("source") or "")
+            if (entry.get("source_type") != "local" or not source.is_absolute()
+                    or not source.is_dir() or not root.samefile(source)):
+                raise ValueError(f"Marketplace {name} has a different or unavailable source. "
+                                 "See Manual migration in README.md.")
+
+    def legacy_plugins(layer):
+        return {key for key in layer.get("plugins") or {} if key.endswith("@" + LEGACY_MARKETPLACE)}
+
+    configured = legacy_plugins(config)
+    owned = legacy_plugins(user)
+    sources = [LEGACY_MARKETPLACE in (layer.get("marketplaces") or {}) for layer in (config, user)]
+    if not configured and not owned and not any(sources):
+        return False
+    # Allow retry after plugin removal if only the old marketplace remains.
+    retry = not owned and PLUGIN in (user.get("plugins") or {})
+    if not all(sources) or configured != owned or (owned != {LEGACY_PLUGIN} and not retry):
+        raise ValueError(f"Cannot safely migrate {LEGACY_MARKETPLACE}. See Manual migration in README.md.")
+    return True
+
+
+def read_settings(request):
+    config = request("config/read", {"includeLayers": True})
+    user = next((layer for layer in config["layers"] if layer["name"]["type"] == "user"), None)
+    return config["config"], user
 
 
 @contextmanager
@@ -137,26 +175,45 @@ def install():
         raise ValueError("The viewer needs pythonw.exe alongside python.exe.")
     target = Path.home() / ".local" / "bin" / "todo.cmd"
     check_launcher(target)
+    manifest = json.loads((ROOT / ".agents/plugins/marketplace.json").read_text(encoding="utf-8"))
+    if (manifest["name"] != MARKETPLACE
+            or [item["name"] for item in manifest["plugins"]] != [PLUGIN_NAME]):
+        raise ValueError("This checkout does not contain the expected Codex Todo marketplace.")
+
+    # Check before adding anything. Codex can register two names for the same
+    # directory, even when marketplace list only shows the new manifest name.
+    with app_server(cli, ROOT) as (request, home):
+        before, user = read_settings(request)
+        migrating = check_marketplaces(before, user["config"] if user else {}, ROOT)
+        if not migrating:
+            display_settings(before.get("tui") or {})
 
     def plugin(*args):
         output = subprocess.check_output([*cli, "plugin", *args, "--json"], cwd=ROOT, timeout=30)
         return json.loads(output)
 
     catalog = plugin("marketplace", "add", ".")
-    if catalog["marketplaceName"] != "local-todos" or not ROOT.samefile(catalog["installedRoot"]):
-        raise ValueError("The local-todos marketplace points to another directory.")
+    if catalog["marketplaceName"] != MARKETPLACE or not ROOT.samefile(catalog["installedRoot"]):
+        raise ValueError(f"The {MARKETPLACE} marketplace points to another directory.")
     result = plugin("add", PLUGIN)
     installed = Path(result["installedPath"])
     viewer = installed / "viewer.py"
-    if result["pluginId"] != PLUGIN or not viewer.is_file():
-        raise ValueError("The installed plugin is missing the viewer.")
+    cache = home / "plugins" / "cache" / MARKETPLACE / PLUGIN_NAME
+    if (result["pluginId"] != PLUGIN or not installed.resolve().is_relative_to(cache.resolve())
+            or not viewer.is_file() or not (installed / "server.py").is_file()
+            or not (installed / "hooks/hooks.json").is_file()):
+        raise ValueError("The installed Codex Todo plugin or viewer could not be verified.")
     script = launcher_script(pythonw, viewer).encode("mbcs", errors="strict")
-    with app_server(cli, ROOT) as (request, home):
-        if not installed.resolve().is_relative_to((home / "plugins" / "cache").resolve()):
-            raise ValueError("The plugin was installed in a different Codex home.")
-        config = request("config/read", {"includeLayers": True})
-        user = next(layer for layer in config["layers"] if layer["name"]["type"] == "user")
-        changes = display_settings(config["config"].get("tui") or {})
+    with app_server(cli, ROOT) as (request, current_home):
+        config, user = read_settings(request)
+        if (not home.samefile(current_home) or not user
+                or MARKETPLACE not in user["config"].get("marketplaces", {})
+                or MARKETPLACE not in (config.get("marketplaces") or {})
+                or not (config.get("plugins") or {}).get(PLUGIN, {}).get("enabled")
+                or check_marketplaces(config, user["config"], ROOT) != migrating):
+            raise ValueError("Could not verify the new registration. See Manual migration in README.md.")
+        # A rename must preserve the user's current provider, presets and layout.
+        changes = {} if migrating else display_settings(config.get("tui") or {})
         if changes:
             response = request("config/batchWrite", {
                 "expectedVersion": user["version"],
@@ -168,7 +225,12 @@ def install():
     target.parent.mkdir(parents=True, exist_ok=True)
     check_launcher(target)
     target.write_bytes(script)
-    print(f"Installed {PLUGIN} {result['version']} with /presets 1 and 2.")
+    if migrating:
+        if LEGACY_PLUGIN in (config.get("plugins") or {}):
+            plugin("remove", LEGACY_PLUGIN)
+        plugin("marketplace", "remove", LEGACY_MARKETPLACE)
+        print(f"Migrated {LEGACY_MARKETPLACE} to {MARKETPLACE}. Display settings preserved.")
+    print(f"Installed {PLUGIN} {result['version']}.")
     print(f"Viewer launcher installed at {target}")
     if not shutil.which("todo"):
         print(f"Add {target.parent} to your user PATH to use !todo.")

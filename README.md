@@ -1,6 +1,28 @@
 # Codex Todo 0.3
 
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 A live, ordered checklist for long-running work in the Codex terminal. Each conversation has its own list. Reopening the same conversation restores it, even when you start Codex from a different directory.
+
+## Quick installation on Windows
+
+Install [Git](https://git-scm.com/downloads/win), the [Codex CLI](https://developers.openai.com/codex/cli/) and [Python 3.10+](https://www.python.org/downloads/windows/) with Tkinter and `pythonw.exe`. Make sure PowerShell can find `git`, `codex.cmd` and `python` on PATH. The plugin uses only the Python standard library. Tested with Codex CLI 0.180.0 and Python 3.14.
+
+Open PowerShell in a folder where you want to keep the repository. If you already have a copy, follow [Update an existing installation](#update-an-existing-installation).
+
+```powershell
+git clone https://github.com/nvkokkalis/CodexTodoList.git
+Set-Location CodexTodoList
+python -I -B install.py
+```
+
+Keep the cloned folder in place. The installer registers it as **NVKokkalis Plugins** (`nvkokkalis-plugins`), installs `codex-todo`, selects the Todo statusline provider, and sets up presets 1 and 2. It creates `%USERPROFILE%\.local\bin\todo.cmd` for the viewer. If prompted, add that directory to your user PATH and open a new terminal.
+
+1. Restart Codex. Open `/hooks` and review any pending **Codex Todo** hooks. They handle session startup and recovery, prompt submission and turn completion.
+2. Try “Create a checklist with Inspect, Implement, and Test. Focus on Implement and wait.”
+3. Check that the footer shows **Implement**. Enter `!todo` to see all three tasks in the viewer.
+
+## Terminal preview
 
 ```text
 1/5 ━─────── ▶ #2 Implement pooling · Refactor database module
@@ -27,23 +49,37 @@ The viewer stays on the conversation that opened it, even when you switch chats.
 
 <img src="docs/viewer.png" width="460" alt="The Windows viewer with six tasks, highlighted focus and one blocker">
 
-## Set up on Windows
+## Update an existing installation
 
-Tested with Codex CLI 0.180.0 and Python 3.14. The plugin needs Python 3.10+ with Tkinter and `pythonw.exe`. Put `python` and the Codex CLI on PATH. The plugin uses only the Python standard library.
-
-To install or refresh the plugin, run this from the source folder in PowerShell.
+Close the viewer and exit Codex. From the parent of your existing clone, run the following in PowerShell. Skip the first line if you are already in the repository.
 
 ```powershell
+Set-Location CodexTodoList
+git pull --ff-only
 python -I -B install.py
 ```
 
-The installer registers this local marketplace, installs the plugin, selects **Codex Todo** as the statusline provider, and configures slots 1 and 2. It creates `%USERPROFILE%\.local\bin\todo.cmd`. If this directory is missing from your PATH, add it to your user PATH. The installer will report conflicts with existing commands or presets. If you change your saved status fields later, clear the two Todo presets and rerun setup to regenerate them.
+Codex runs an installed copy, so rerun the installer after pulling changes. Restart Codex and review any updates in `/hooks`. Your tasks, notes and focus stay in the local database.
 
-1. Restart the Codex CLI. Open `/hooks` and review any pending **Codex Todo** hooks. They run the installed `lifecycle.py` on prompt submission, resume or context compaction, and turn completion.
-2. Try “Create a checklist with Inspect, Implement, and Test. Focus on Implement and wait.” Then type `!todo` in the composer.
-3. If the footer is missing, use `/statusline` → **Choose a status line provider** → **Codex Todo** and select preset 1.
+The installer automatically migrates `local-todos` when it belongs to this checkout and serves only Codex Todo. It verifies the new installation, updates the viewer launcher and retires the old registration. Your existing footer and preset settings stay in place.
 
-Codex runs an installed copy. Upgrading from 0.1 or 0.2 preserves tasks, notes and focus without a database migration. The old visibility flag is ignored. See the [Codex hook review guide](https://learn.chatgpt.com/docs/hooks) and [CLI statusline guide](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/skills/src/assets/samples/create-statusline/SKILL.md).
+### Manual migration
+
+If setup reports a marketplace conflict, check `codex.cmd plugin marketplace list` and the marketplace sources in your Codex `config.toml`. If `nvkokkalis-plugins` already points to another copy, update that copy instead. Leave unrelated and shared registrations in place.
+
+If you moved the checkout, **only after confirming that the old registration is yours and contains only Codex Todo**, run the following from the new checkout. Skip the first command if the old plugin has already been removed.
+
+```powershell
+codex.cmd plugin remove codex-todo@local-todos
+codex.cmd plugin marketplace remove local-todos
+python -I -B install.py
+```
+
+### Troubleshooting
+
+- **Preset or launcher conflict** — Move existing shortcuts out of slots 1 and 2 in `/presets`. Use `Get-Command todo` to check for another command with that name. Resolve the conflict and rerun setup.
+- **Footer missing** — Check that the conversation has unfinished tasks. In `/statusline`, select **Choose a status line provider** → **Codex Todo**, then choose preset 1 in `/presets`.
+- **Changed status fields** — Clear the two Todo presets and rerun setup to regenerate them. See the [Codex hook review guide](https://learn.chatgpt.com/docs/hooks) and [CLI statusline guide](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/skills/src/assets/samples/create-statusline/SKILL.md).
 
 ## Working with a checklist
 
@@ -96,7 +132,17 @@ Run `python -B tests/test_context.py` to reproduce the comparison using the full
 - The plugin makes no network requests and reads no transcripts. Task text and notes can enter the Codex conversation through tool results and recovery context. The footer uses the status snapshot locally and does not store it.
 - The custom provider renders the available configured fields, including model, working directory, thread name, usage, and run state. The checklist supplies progress because Codex does not expose its built-in task progress value in the snapshot.
 - `!todo` is a local shell command. It launches the installed viewer using the conversation's `CODEX_THREAD_ID` and never prints checklist text to the shell. Launch it from Codex on the Windows computer where the database lives.
-- To uninstall, close the viewer, choose **Default status line** in `/statusline`, remove the two Todo presets from `/presets` and remove the installed `todo.cmd` launcher. Then run `codex.cmd plugin remove codex-todo@local-todos` and `codex.cmd plugin marketplace remove local-todos`.
+
+## Uninstall
+
+Close the viewer. In Codex, choose **Default status line** in `/statusline`, remove **Show tasks** and **Hide tasks** in `/presets`, then exit Codex. Delete the Codex Todo launcher at `%USERPROFILE%\.local\bin\todo.cmd`. Run the following in PowerShell, skipping the second command if you use other plugins from this marketplace.
+
+```powershell
+codex.cmd plugin remove codex-todo@nvkokkalis-plugins
+codex.cmd plugin marketplace remove nvkokkalis-plugins
+```
+
+Uninstalling preserves the task database at `%LOCALAPPDATA%\CodexTodo\tasks.sqlite3`.
 
 ## Verification
 
@@ -106,4 +152,8 @@ python -B tests/smoke_codex.py
 python -B tests/smoke_viewer.py
 ```
 
-The first command exercises storage, the footer, stdio tools, hooks, and viewer logic. The second checks installation and native presets in a temporary Codex profile. The third needs a Windows desktop. It briefly opens sample windows through the Codex shell, verifies thread isolation, keyboard scrolling and live updates, and closes them. These checks use disposable data and send no model prompts.
+The first command exercises storage, the footer, stdio tools, hooks, and viewer logic. The second checks fresh and repeat installs, migration, conflicts, presets and removal in disposable Codex profiles. The third needs a Windows desktop. It briefly opens sample windows through the Codex shell, verifies thread isolation, keyboard scrolling and live updates, and closes them. These checks use disposable data and send no model prompts.
+
+## License
+
+Copyright (c) 2026 Nikos Kokkalis. Released under the [MIT License](LICENSE).

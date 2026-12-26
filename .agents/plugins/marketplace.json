@@ -1,7 +1,7 @@
 {
-  "name": "local-todos",
+  "name": "nvkokkalis-plugins",
   "interface": {
-    "displayName": "Local Todos"
+    "displayName": "NVKokkalis Plugins"
   },
   "plugins": [
     {

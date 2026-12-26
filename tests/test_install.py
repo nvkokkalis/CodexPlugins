@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -8,6 +9,41 @@ import install
 
 
 class SetupTests(unittest.TestCase):
+    def test_public_marketplace_matches_installer_and_manifest(self):
+        catalog = json.loads((install.ROOT / ".agents/plugins/marketplace.json").read_text(encoding="utf-8"))
+        self.assertEqual(catalog["name"], install.MARKETPLACE)
+        self.assertEqual(catalog["interface"]["displayName"], "NVKokkalis Plugins")
+        entry, = catalog["plugins"]
+        source = install.ROOT / entry["source"]["path"]
+        manifest = json.loads((source / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
+        self.assertEqual(entry["name"], manifest["name"])
+        self.assertEqual(install.PLUGIN, f'{manifest["name"]}@{catalog["name"]}')
+        self.assertEqual(install.PLUGIN, "codex-todo@nvkokkalis-plugins")
+
+    def test_migration_requires_exclusive_ownership(self):
+        entry = {"source_type": "local", "source": str(install.ROOT)}
+        old = {"marketplaces": {install.LEGACY_MARKETPLACE: entry},
+               "plugins": {install.LEGACY_PLUGIN: {"enabled": True}}}
+        self.assertTrue(install.check_marketplaces(old, old, install.ROOT))
+        self.assertFalse(install.check_marketplaces({}, {}, install.ROOT))
+        # A previous attempt may already have removed the old plugin.
+        partial = {"marketplaces": old["marketplaces"], "plugins": {install.PLUGIN: {"enabled": True}}}
+        self.assertTrue(install.check_marketplaces(partial, partial, install.ROOT))
+        other = dict(old, plugins={**old["plugins"], "other@local-todos": {"enabled": False}})
+        bare = {"marketplaces": old["marketplaces"]}
+        for config, user in [(old, {}), ({}, old), (other, old), (old, other), (bare, bare),
+                             ({"plugins": old["plugins"]}, {"plugins": old["plugins"]})]:
+            with self.assertRaisesRegex(ValueError, "Manual migration"):
+                install.check_marketplaces(config, user, install.ROOT)
+
+    def test_different_or_remote_sources_are_never_replaced(self):
+        for name in (install.LEGACY_MARKETPLACE, install.MARKETPLACE):
+            for kind, path in (("local", install.ROOT.parent), ("git", install.ROOT),
+                               ("local", install.ROOT / "missing-checkout")):
+                config = {"marketplaces": {name: {"source_type": kind, "source": str(path)}}}
+                with self.assertRaisesRegex(ValueError, "Manual migration"):
+                    install.check_marketplaces(config, config, install.ROOT)
+
     def test_native_presets_differ_only_in_task_progress(self):
         items = ["model", "task-progress", "run-state", "thread-name"]
         changes = install.display_settings({"status_line": items, "presets": {"5": {"input": "/status"}}})

@@ -12,7 +12,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from install import PLUGIN, app_server, codex_cli
+from install import (LEGACY_MARKETPLACE, LEGACY_PLUGIN, MARKETPLACE, PLUGIN, PLUGIN_NAME,
+                     app_server, codex_cli, launcher_script)
 
 
 VERSION = "0.3.0"
@@ -41,11 +42,11 @@ def isolated_environment(root):
     return env
 
 
-def install_plugin(workspace, env):
+def install_plugin(workspace, env, checkout=ROOT):
     """Run the actual installer in a disposable profile, outside the source tree."""
-    subprocess.run([sys.executable, "-I", "-B", str(ROOT / "install.py")],
+    subprocess.run([sys.executable, "-I", "-B", str(checkout / "install.py")],
                    env=env, cwd=workspace, timeout=90, check=True)
-    return Path(env["CODEX_HOME"]) / "plugins" / "cache" / "local-todos" / "codex-todo" / VERSION
+    return Path(env["CODEX_HOME"]) / "plugins" / "cache" / MARKETPLACE / PLUGIN_NAME / VERSION
 
 
 def display_text(tree):
@@ -54,8 +55,85 @@ def display_text(tree):
     return "".join(display_text(child) for child in (tree or {}).get("children", []))
 
 
+def clean_checkout(root):
+    """Copy the documented installation inputs without local Git or profile data."""
+    checkout = root / "CodexTodoList"
+    checkout.mkdir()
+    for path in ("install.py", "README.md", "LICENSE"):
+        shutil.copyfile(ROOT / path, checkout / path)
+    for path in (".agents/plugins", "plugins", "docs"):
+        shutil.copytree(ROOT / path, checkout / path, ignore=shutil.ignore_patterns("__pycache__"))
+    return checkout
+
+
 @unittest.skipUnless(os.name == "nt", "The Codex Todo viewer installer requires Windows")
 class CodexSmokeTest(unittest.TestCase):
+    def test_clean_checkout_commands_and_conflict(self):
+        with tempfile.TemporaryDirectory(prefix="todo clean ") as tmp:
+            root = Path(tmp)
+            env = isolated_environment(root)
+            checkout = clean_checkout(root)
+            command = ["python", "-I", "-B", "install.py"]
+            for attempt in range(2):
+                with self.subTest(attempt=attempt):
+                    subprocess.run(command, cwd=checkout, env=env, timeout=90, check=True)
+            config = Path(env["CODEX_HOME"]) / "config.toml"
+            original = config.read_bytes()
+            launcher = root / "HOME/.local/bin/todo.cmd"
+            script = launcher.read_bytes()
+            # A second checkout must never silently take over the registration.
+            conflict = subprocess.run(command, cwd=ROOT, env=env, timeout=90, capture_output=True)
+            self.assertNotEqual(conflict.returncode, 0)
+            self.assertIn(b"Manual migration", conflict.stderr)
+            self.assertEqual(config.read_bytes(), original)
+            self.assertEqual(launcher.read_bytes(), script)
+            for args in (["remove", PLUGIN], ["marketplace", "remove", MARKETPLACE]):
+                subprocess.run([*codex_cli(), "plugin", *args], cwd=checkout, env=env, timeout=30, check=True)
+
+    def test_migrate_same_checkout(self):
+        with tempfile.TemporaryDirectory(prefix="todo upgrade ") as tmp:
+            root = Path(tmp)
+            env = isolated_environment(root)
+            checkout = clean_checkout(root)
+            home = Path(env["CODEX_HOME"])
+            manifest = checkout / ".agents/plugins/marketplace.json"
+            public = manifest.read_bytes()
+            legacy = json.loads(public)
+            legacy["name"] = LEGACY_MARKETPLACE
+            legacy["interface"]["displayName"] = "Local Todos"
+            manifest.write_text(json.dumps(legacy), encoding="utf-8")
+            show = STATUS_ITEMS + ["task-progress"]
+            (home / "config.toml").write_text(
+                'cli_auth_credentials_store = "file"\n[tui]\n'
+                f'status_line = {json.dumps(show)}\n'
+                'status_line_provider = {server = "todo", tool = "todo_footer"}\n'
+                '[tui.presets.1]\nlabel = "Show tasks"\ninput = "/statusline ' + " ".join(show) + '"\n'
+                '[tui.presets.2]\nlabel = "Hide tasks"\ninput = "/statusline ' + " ".join(STATUS_ITEMS) + '"\n'
+                '[tui.presets.8]\nlabel = "My status"\ninput = "/status"\n', encoding="utf-8")
+            for args in (["marketplace", "add", "."], ["add", LEGACY_PLUGIN]):
+                subprocess.run([*codex_cli(), "plugin", *args], cwd=checkout, env=env, timeout=30, check=True)
+            old = home / "plugins/cache" / LEGACY_MARKETPLACE / PLUGIN_NAME / VERSION
+            launcher = root / "HOME/.local/bin/todo.cmd"
+            launcher.write_bytes(launcher_script(Path(sys.executable).with_name("pythonw.exe"),
+                                                 old / "viewer.py").encode("mbcs"))
+            with app_server(codex_cli(), checkout, env) as (request, _):
+                prior = request("config/read", {})["config"]["tui"]
+                self.check_footer(request, "ui://codex-todo/footer", show, STATUS_ITEMS)
+            database = root / "LOCALAPPDATA/CodexTodo/tasks.sqlite3"
+            saved = database.read_bytes()
+            manifest.write_bytes(public)
+            installed = install_plugin(checkout, env, checkout)
+            self.check_installation(installed, env)
+            self.assertFalse((old / "viewer.py").exists())
+            with app_server(codex_cli(), checkout, env) as (request, _):
+                self.assertEqual(request("config/read", {})["config"]["tui"], prior)
+                self.check_config(request, checkout)
+                self.check_discovery(request, installed)
+                hooks = request("hooks/list", {})["data"][0]["hooks"]
+                self.assertEqual([h["pluginId"] for h in hooks if h["enabled"] and
+                                  h["pluginId"] in (PLUGIN, LEGACY_PLUGIN)], [PLUGIN] * 3)
+            self.assertEqual(database.read_bytes(), saved)
+
     def test_installed_plugin(self):
         with tempfile.TemporaryDirectory(prefix="todo smoke ") as tmp:
             root = Path(tmp)
@@ -108,10 +186,12 @@ class CodexSmokeTest(unittest.TestCase):
         self.assertIn("pythonw.exe", script)
         self.assertIn("CODEX_THREAD_ID", script)
 
-    def check_config(self, request):
+    def check_config(self, request, checkout=ROOT):
         config = request("config/read", {})["config"]
         self.assertTrue(config["plugins"][PLUGIN]["enabled"])
-        self.assertTrue(ROOT.samefile(config["marketplaces"]["local-todos"]["source"]))
+        self.assertTrue(checkout.samefile(config["marketplaces"][MARKETPLACE]["source"]))
+        self.assertNotIn(LEGACY_MARKETPLACE, config["marketplaces"])
+        self.assertNotIn(LEGACY_PLUGIN, config["plugins"])
         tui = config["tui"]
         self.assertEqual(tui["status_line_provider"], {"server": "todo", "tool": "todo_footer"})
         self.assertEqual(tui["status_line"], STATUS_ITEMS + ["task-progress"])
