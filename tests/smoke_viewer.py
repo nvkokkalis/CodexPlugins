@@ -12,12 +12,12 @@ import tkinter as tk
 import unittest
 from unittest.mock import patch
 
-from smoke_codex import ROOT, install_plugin, isolated_environment
+from smoke_codex import PLUGIN, ROOT, isolated_environment, plugin_cli, setup_installed
 
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "plugins" / "codex-todo"))
 import board
-import install
+import setup_windows
 from viewer_ui import TaskViewer
 
 
@@ -96,10 +96,12 @@ class DesktopSmoke(unittest.TestCase):
             env = isolated_environment(root)
             workspace = root / "other project"
             workspace.mkdir()
-            install_plugin(workspace, env)
+            plugin_cli(workspace, env, "marketplace", "add", str(ROOT))
+            added = plugin_cli(workspace, env, "add", PLUGIN)
+            setup_installed(workspace, env, Path(added["installedPath"]))
             launcher = root / "HOME/.local/bin/todo.cmd"
             self.assertTrue(launcher.samefile(shutil.which("todo", path=env["PATH"])))
-            with install.app_server(install.codex_cli(), workspace, env) as (request, home):
+            with setup_windows.app_server(setup_windows.codex_cli(), workspace, env) as (request, home):
                 self.assertTrue(home.samefile(env["CODEX_HOME"]))
                 ids = [request("thread/start", {"ephemeral": True})["thread"]["id"] for _ in range(2)]
 

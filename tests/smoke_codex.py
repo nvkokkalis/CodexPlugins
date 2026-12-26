@@ -12,8 +12,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from install import (LEGACY_MARKETPLACE, LEGACY_PLUGIN, MARKETPLACE, PLUGIN, PLUGIN_NAME,
-                     app_server, codex_cli, launcher_script)
+from install import LEGACY_MARKETPLACE, LEGACY_PLUGIN, MARKETPLACE, PLUGIN, PLUGIN_NAME
+from setup_windows import app_server, codex_cli, launcher_script
 
 
 VERSION = "0.3.0"
@@ -43,10 +43,21 @@ def isolated_environment(root):
 
 
 def install_plugin(workspace, env, checkout=ROOT):
-    """Run the actual installer in a disposable profile, outside the source tree."""
+    """Run the developer installer in a disposable profile."""
     subprocess.run([sys.executable, "-I", "-B", str(checkout / "install.py")],
                    env=env, cwd=workspace, timeout=90, check=True)
     return Path(env["CODEX_HOME"]) / "plugins" / "cache" / MARKETPLACE / PLUGIN_NAME / VERSION
+
+
+def plugin_cli(workspace, env, *args):
+    output = subprocess.check_output([*codex_cli(), "plugin", *args, "--json"],
+                                     cwd=workspace, env=env, timeout=30)
+    return json.loads(output)
+
+
+def setup_installed(workspace, env, installed):
+    subprocess.run(["python", "-I", "-B", str(installed / "setup_windows.py")],
+                   cwd=workspace, env=env, timeout=90, check=True)
 
 
 def display_text(tree):
@@ -57,17 +68,97 @@ def display_text(tree):
 
 def clean_checkout(root):
     """Copy the documented installation inputs without local Git or profile data."""
-    checkout = root / "CodexTodoList"
+    checkout = root / "CodexPlugins"
     checkout.mkdir()
     for path in ("install.py", "README.md", "LICENSE"):
         shutil.copyfile(ROOT / path, checkout / path)
-    for path in (".agents/plugins", "plugins", "docs"):
+    for path in (".agents/plugins", "plugins"):
         shutil.copytree(ROOT / path, checkout / path, ignore=shutil.ignore_patterns("__pycache__"))
     return checkout
 
 
+def add_sample_plugin(checkout):
+    """Put a second plugin before Todo in this disposable catalog only."""
+    name = "sample-neighbor"
+    directory = checkout / "plugins" / name
+    (directory / ".codex-plugin").mkdir(parents=True)
+    (directory / ".codex-plugin/plugin.json").write_text(json.dumps({
+        "name": name, "version": "1.0.0", "description": "Smoke test neighbor",
+        "skills": "./skills/",
+    }), encoding="utf-8")
+    skill = directory / "skills/sample/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: sample\ndescription: Smoke test fixture\n---\n\nExample.\n", encoding="utf-8")
+    manifest = checkout / ".agents/plugins/marketplace.json"
+    catalog = json.loads(manifest.read_text(encoding="utf-8"))
+    catalog["plugins"].insert(0, {
+        "name": name, "source": {"source": "local", "path": f"./plugins/{name}"},
+        "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+        "category": "Productivity",
+    })
+    manifest.write_text(json.dumps(catalog), encoding="utf-8")
+    return f"{name}@{MARKETPLACE}"
+
+
 @unittest.skipUnless(os.name == "nt", "The Codex Todo viewer installer requires Windows")
 class CodexSmokeTest(unittest.TestCase):
+    def test_native_install_setup_update_and_remove_with_neighbor(self):
+        with tempfile.TemporaryDirectory(prefix="shared catalog ") as tmp:
+            root = Path(tmp)
+            env = isolated_environment(root)
+            checkout = clean_checkout(root)
+            other = add_sample_plugin(checkout)
+            workspace = root / "unrelated project"
+            workspace.mkdir()
+
+            def plugin(*args):
+                return plugin_cli(workspace, env, *args)
+
+            plugin("marketplace", "add", str(checkout))
+            available = plugin("list", "--marketplace", MARKETPLACE, "--available")["available"]
+            self.assertTrue({PLUGIN, other} <= {p["pluginId"] for p in available})
+            neighbor = Path(plugin("add", other)["installedPath"])
+            skill = neighbor / "skills/sample/SKILL.md"
+            original = skill.read_bytes()
+
+            def check_neighbor():
+                listing = plugin("list", "--marketplace", MARKETPLACE)["installed"]
+                self.assertIn(other, {p["pluginId"] for p in listing if p["enabled"]})
+                self.assertEqual(skill.read_bytes(), original)
+                return {p["pluginId"] for p in listing}
+
+            # Native installation alone supplies tools, skill and hooks.
+            installed = Path(plugin("add", PLUGIN)["installedPath"])
+            self.assertIn(PLUGIN, check_neighbor())
+            self.assertFalse((root / "HOME/.local/bin/todo.cmd").exists())
+            with app_server(codex_cli(), workspace, env) as (request, _):
+                self.check_discovery(request, installed)
+                tui = request("config/read", {})["config"].get("tui") or {}
+                self.assertFalse(tui.get("presets"))
+                self.assertFalse(tui.get("status_line_provider"))
+
+            # The cache must contain everything required for optional setup.
+            self.assertTrue((installed / "docs/viewer.png").is_file())
+            self.assertTrue((installed / "README.md").is_file())
+            setup_installed(workspace, env, installed)
+            self.check_installation(installed, env)
+            self.assertEqual(install_plugin(workspace, env, checkout), installed)
+            check_neighbor()
+
+            # Simulate the contents of a refreshed snapshot in the temporary source.
+            path = checkout / "plugins" / PLUGIN_NAME / ".codex-plugin/plugin.json"
+            metadata = json.loads(path.read_text(encoding="utf-8"))
+            metadata["version"] = "0.3.1"
+            path.write_text(json.dumps(metadata), encoding="utf-8")
+            updated = Path(plugin("add", PLUGIN)["installedPath"])
+            self.assertNotEqual(updated, installed)
+            setup_installed(workspace, env, updated)
+            self.check_installation(updated, env, "0.3.1")
+            self.assertIn(PLUGIN, check_neighbor())
+            plugin("remove", PLUGIN)
+            self.assertNotIn(PLUGIN, check_neighbor())
+            self.assertIn(MARKETPLACE, {m["name"] for m in plugin("marketplace", "list")["marketplaces"]})
+
     def test_clean_checkout_commands_and_conflict(self):
         with tempfile.TemporaryDirectory(prefix="todo clean ") as tmp:
             root = Path(tmp)
@@ -84,7 +175,7 @@ class CodexSmokeTest(unittest.TestCase):
             # A second checkout must never silently take over the registration.
             conflict = subprocess.run(command, cwd=ROOT, env=env, timeout=90, capture_output=True)
             self.assertNotEqual(conflict.returncode, 0)
-            self.assertIn(b"Manual migration", conflict.stderr)
+            self.assertIn(b"different or unavailable source", conflict.stderr)
             self.assertEqual(config.read_bytes(), original)
             self.assertEqual(launcher.read_bytes(), script)
             for args in (["remove", PLUGIN], ["marketplace", "remove", MARKETPLACE]):
@@ -170,10 +261,10 @@ class CodexSmokeTest(unittest.TestCase):
                 self.assertIn("Inspect", context)
             self.assertFalse(any(workspace.rglob("tasks.sqlite3")))
 
-    def check_installation(self, installed, env):
+    def check_installation(self, installed, env, version=VERSION):
         self.assertTrue(installed.resolve().is_relative_to(Path(env["CODEX_HOME"]).resolve()))
         manifest = json.loads((installed / ".codex-plugin" / "plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest["version"], VERSION)
+        self.assertEqual(manifest["version"], version)
         viewer = installed / "viewer.py"
         self.assertTrue(viewer.is_file())
         self.assertTrue((installed / "viewer_ui.py").is_file())

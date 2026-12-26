@@ -1,7 +1,7 @@
 {
   "name": "codex-todo",
   "version": "0.3.0",
-  "description": "Track ordered steps, focus, and blockers in each Codex conversation. View progress in the terminal or open the full checklist locally with !todo.",
+  "description": "Track steps, focus and blockers in each Codex conversation. View progress in the terminal or use the optional Windows setup for the !todo viewer.",
   "skills": "./skills/",
   "mcpServers": "./.mcp.json",
   "hooks": "./hooks/hooks.json",
