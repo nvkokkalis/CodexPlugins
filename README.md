@@ -30,7 +30,18 @@ To install **Codex Todo**, make sure Python 3.10+ is on PATH as `python`, then r
 codex plugin add codex-todo@nvkokkalis-plugins
 ```
 
-Restart Codex and review any pending hooks in `/hooks`. The [Todo guide](plugins/codex-todo/README.md) covers the optional Windows setup for the footer, presets and `!todo` viewer.
+### Activate the task panel
+
+The panel needs both the **Codex Todo** provider and the **`task-progress`** item. The [optional Windows setup](plugins/codex-todo/README.md#optional-windows-setup) configures both automatically, so you can skip steps 3–6 if you ran it.
+
+1. Restart Codex.
+2. Open `/hooks` and review any pending **Codex Todo** hooks.
+3. Enter `/statusline`.
+4. Select **Choose a status line provider** → **Codex Todo**.
+5. Back in the same menu, highlight **`task-progress`**. If it’s unchecked, press **Space** to enable it.
+6. Press **Enter** to save.
+
+The panel appears when the conversation has unfinished tasks. To test it, ask “Create a checklist with Inspect, Implement, and Test. Focus on Implement and wait.” The panel should show **Implement** as the current task.
 
 ## Update
 

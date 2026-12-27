@@ -17,7 +17,18 @@ codex plugin marketplace add nvkokkalis/CodexPlugins
 codex plugin add codex-todo@nvkokkalis-plugins
 ```
 
-This installs the tracking skill, hooks, local task storage and statusline provider. For a live footer, open `/statusline`, choose **Codex Todo** as the provider and include **Task progress** (`task-progress`) in your status items.
+### Activate the task panel
+
+The panel needs both the **Codex Todo** provider and the **`task-progress`** item. The [optional Windows setup](#optional-windows-setup) configures both automatically, so you can skip steps 3–6 if you ran it.
+
+1. Restart Codex.
+2. Open `/hooks` and review any pending **Codex Todo** hooks.
+3. Enter `/statusline`.
+4. Select **Choose a status line provider** → **Codex Todo**.
+5. Back in the same menu, highlight **`task-progress`**. If it’s unchecked, press **Space** to enable it.
+6. Press **Enter** to save.
+
+The panel appears when the conversation has unfinished tasks. [Try a sample checklist](#verify-the-installation) to confirm it’s working.
 
 ### Optional Windows setup
 
@@ -33,9 +44,9 @@ Setup selects Codex Todo as your statusline provider, keeps the other status ite
 
 ### Verify the installation
 
-1. Restart Codex and review pending **Codex Todo** hooks in `/hooks`. They handle session startup and recovery, prompt submission and turn completion.
-2. Try “Create a checklist with Inspect, Implement, and Test. Focus on Implement and wait.”
-3. Ask “Show tasks” to see all three steps. If you enabled the footer, check that it shows **Implement**. With the optional Windows setup, type `!todo` to open the viewer.
+After Windows setup, restart Codex and review any pending **Codex Todo** hooks in `/hooks`.
+
+Try “Create a checklist with Inspect, Implement, and Test. Focus on Implement and wait.” The panel should show **Implement** as the current task. Ask “Show tasks” to see all three steps in chat. With the optional Windows setup, type `!todo` to open the viewer.
 
 ## Terminal preview
 
@@ -86,7 +97,7 @@ Restart Codex and review any updated hooks in `/hooks`. Tasks, notes and focus s
 ### Troubleshooting
 
 - **Preset or launcher conflict** — Move existing shortcuts out of slots 1 and 2 in `/presets`. Use `Get-Command todo` to check for another command with that name. Resolve the conflict and rerun setup.
-- **Footer missing** — Check that the conversation has unfinished tasks. In `/statusline`, select **Choose a status line provider** → **Codex Todo**, then enable Task progress. If you installed the Windows shortcuts, select preset 1 in `/presets`.
+- **Task panel missing** — Check that the conversation has unfinished tasks, then [verify both activation settings](#activate-the-task-panel). If you hid the panel with the Windows shortcuts, open `/presets` and press **1** to show it again.
 - **Changed status fields** — Clear the two Todo presets and rerun setup to regenerate them. See the [Codex hook review guide](https://learn.chatgpt.com/docs/hooks) and [CLI statusline guide](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/skills/src/assets/samples/create-statusline/SKILL.md).
 
 ## Working with a checklist
